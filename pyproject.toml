@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "distributed-state-mcp-starter"
+version = "0.1.0"
+description = "Production-grade Distributed State Persistence and Self-Healing Agent Loops with SQLite WAL and MCP"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+    { name = "Nexos AI Lab", email = "engineering@nexosailab.com" }
+]
+license = { text = "MIT" }
+dependencies = [
+    "mcp>=1.1.2",
+    "pydantic>=2.7.0"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0"
+]
+
+[project.scripts]
+distributed-state-mcp = "distributed_state_mcp.server:main"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
