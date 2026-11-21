@@ -12,6 +12,9 @@ Production-grade distributed state management and crash-recovery engine for mult
 
 When autonomous agents execute complex multi-step workflows across distributed containers or microservices, infrastructure failures are inevitable. Monolithic workflows re-run from scratch—causing duplicate external API charges, corrupted memory trees, and lost compute. **This starter eliminates unrecoverable crashes with zero external database dependencies.**
 
+> [!NOTE]
+> **Specification Note:** In earlier architectural blueprints and conceptual design documents, this starter was referenced as `agent-recovery-starter`. The official standardized repository and package name is `NexosAILab/distributed-state-mcp-starter`.
+
 ---
 
 ## 🎯 Architectural Highlights
