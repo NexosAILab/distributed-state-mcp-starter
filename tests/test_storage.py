@@ -1,4 +1,4 @@
-"""Unit and integration tests for StateStore and SQLite WAL concurrency."""
+"""Comprehensive unit and concurrency stress tests for StateStore."""
 
 import concurrent.futures
 import time
@@ -43,6 +43,62 @@ def test_deterministic_worker_locking(tmp_path):
     # Worker 2 can now seize the expired lease
     assert store.acquire_lock("sess_lock", worker_id="worker_B", lease_seconds=1.0) is True
     store.release_lock("sess_lock", worker_id="worker_B")
+
+
+def test_jsonl_journal_timezone_aware(tmp_path):
+    db_file = tmp_path / "journal.db"
+    journal_file = tmp_path / "audit.jsonl"
+    store = StateStore(db_file, journal_path=journal_file)
+
+    store.create_session("sess_audit", total_steps=2)
+    store.save_checkpoint("sess_audit", 1, {"data": "ok"})
+
+    entries = store.read_journal("sess_audit")
+    assert len(entries) >= 2
+    for entry in entries:
+        assert "+00:00" in entry.timestamp or entry.timestamp.endswith("Z")
+        assert entry.session_id == "sess_audit"
+
+
+def test_idempotency_keys_and_side_effects(tmp_path):
+    db_file = tmp_path / "idem.db"
+    store = StateStore(db_file)
+    store.create_session("sess_idem", total_steps=3)
+
+    # First attempt: commit effect
+    new_effect = store.record_committed_effect(
+        idempotency_key="pay_invoice_9981",
+        session_id="sess_idem",
+        step_id=1,
+        effect_type="STRIPE_PAYMENT",
+        payload={"amount": 4900, "currency": "usd"},
+    )
+    assert new_effect is True
+    assert store.is_effect_committed("pay_invoice_9981") is True
+
+    # Duplicate replay attempt: MUST be rejected
+    dup_effect = store.record_committed_effect(
+        idempotency_key="pay_invoice_9981",
+        session_id="sess_idem",
+        step_id=1,
+        effect_type="STRIPE_PAYMENT",
+        payload={"amount": 4900, "currency": "usd"},
+    )
+    assert dup_effect is False
+
+
+def test_state_reconciliation(tmp_path):
+    db_file = tmp_path / "reconcile.db"
+    store = StateStore(db_file)
+    store.create_session("sess_recon", total_steps=3)
+
+    store.save_checkpoint("sess_recon", 1, {"a": 1})
+    store.save_checkpoint("sess_recon", 2, {"b": 2})
+
+    reconciliation = store.reconcile_state("sess_recon")
+    assert reconciliation["session_id"] == "sess_recon"
+    assert reconciliation["checkpoints_count"] == 3  # step 0, 1, 2
+    assert reconciliation["reconciled_state_tree"] == {"a": 1, "b": 2}
 
 
 def test_concurrent_worker_writes_no_corruption(tmp_path):

@@ -1,4 +1,4 @@
-"""Model Context Protocol (MCP) server exposing atomic state persistence and self-healing tools."""
+"""Model Context Protocol (MCP) server exposing atomic state persistence, journaling and self-healing tools."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from distributed_state_mcp.models import SessionStatus
 from distributed_state_mcp.storage import StateStore
 
 DB_PATH = os.environ.get("DISTRIBUTED_STATE_DB", "distributed_state.db")
-store = StateStore(DB_PATH)
+JOURNAL_PATH = os.environ.get("DISTRIBUTED_STATE_JOURNAL", "distributed_state.jsonl")
+store = StateStore(DB_PATH, journal_path=JOURNAL_PATH)
 mcp = FastMCP("distributed-state-mcp")
 
 
@@ -41,25 +42,39 @@ def create_agent_session(session_id: str, total_steps: int = 5, initial_state_js
 
 
 @mcp.tool()
-def save_agent_checkpoint(session_id: str, step_index: int, state_json: str, worker_id: str = "mcp_worker") -> str:
-    """Save an atomic checkpoint for an agent step in SQLite WAL.
+def save_agent_checkpoint(
+    session_id: str,
+    step_index: int,
+    state_json: str,
+    worker_id: str = "mcp_worker",
+    idempotency_key: str = "",
+) -> str:
+    """Save an atomic checkpoint for an agent step in SQLite WAL with idempotency key.
 
     Args:
         session_id: The session being executed.
         step_index: Integer index of completed step.
         state_json: JSON string containing the new accumulated state tree.
         worker_id: Worker identifier performing write.
+        idempotency_key: Optional unique deduplication key.
     """
     try:
         state = json.loads(state_json)
     except Exception as e:
         return json.dumps({"status": "error", "message": f"Invalid JSON: {e}"})
 
-    chk = store.save_checkpoint(session_id, step_index, state, worker_id=worker_id)
+    chk = store.save_checkpoint(
+        session_id,
+        step_index,
+        state,
+        worker_id=worker_id,
+        idempotency_key=idempotency_key or None,
+    )
     return json.dumps({
         "status": "success",
         "checkpoint_id": chk.checkpoint_id,
         "step_index": chk.step_index,
+        "idempotency_key": chk.idempotency_key,
         "created_at": chk.created_at,
     }, indent=2)
 
@@ -76,6 +91,17 @@ def get_session_state(session_id: str) -> str:
         return json.dumps({"status": "error", "message": f"Session '{session_id}' not found."})
 
     return session.model_dump_json(indent=2)
+
+
+@mcp.tool()
+def reconcile_agent_state(session_id: str) -> str:
+    """Audit and reconcile state tree by verifying valid checkpoints and committed side effects.
+
+    Args:
+        session_id: Session identifier to reconcile.
+    """
+    reconciliation = store.reconcile_state(session_id)
+    return json.dumps(reconciliation, indent=2)
 
 
 @mcp.tool()

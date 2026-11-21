@@ -1,4 +1,4 @@
-"""Tests for SelfHealingLoop: crash simulation and deterministic resumption."""
+"""Tests for SelfHealingLoop: crash simulation, kill -9 recovery, and replay prevention."""
 
 import pytest
 from distributed_state_mcp.storage import StateStore
@@ -63,6 +63,49 @@ def test_self_healing_resumption_after_crash(tmp_path):
     assert final_session.current_step == 4
     assert final_session.state_tree["kpis"]["mrr"] == 50000
     assert final_session.state_tree["report_loaded"] == "s3://reports/2026.pdf"
+
+
+def test_kill_9_recovery_with_zero_side_effect_duplication(tmp_path):
+    """Simulate sudden kill -9 trigger in middle of pipeline, verifying idempotency."""
+    db_file = tmp_path / "kill9.db"
+    store = StateStore(db_file)
+
+    execution_counts = {"email_sent": 0, "db_row": 0}
+
+    def step_1(state):
+        execution_counts["email_sent"] += 1
+        return {"email": "sent"}
+
+    def step_2(state):
+        execution_counts["db_row"] += 1
+        return {"db": "written"}
+
+    pipeline = [("send_email", step_1), ("write_db", step_2)]
+
+    session_id = "kill_session"
+
+    def kill_trigger(step_num, step_name):
+        if step_num == 1:
+            raise KeyboardInterrupt("Simulated SIGKILL / kill -9 signal")
+
+    healer = SelfHealingLoop(store, worker_id="worker_victim")
+
+    # Run 1: Interrupted right after step 1 execution
+    with pytest.raises(KeyboardInterrupt):
+        healer.execute_workflow(session_id, pipeline, kill_signal=kill_trigger)
+
+    # Email was attempted
+    assert execution_counts["email_sent"] == 1
+
+    # Run 2: Fresh worker resumes with recovery loop
+    healer_recovered = SelfHealingLoop(store, worker_id="worker_survivor")
+    healed_session = healer_recovered.execute_workflow(session_id, pipeline)
+
+    assert healed_session.status == SessionStatus.COMPLETED
+    assert healed_session.current_step == 2
+    # CRITICAL: Step 1 MUST NOT have re-executed or duplicated side effect!
+    assert execution_counts["email_sent"] == 1
+    assert execution_counts["db_row"] == 1
 
 
 def test_stale_session_recovery_tool(tmp_path):

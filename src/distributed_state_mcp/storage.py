@@ -1,4 +1,4 @@
-"""Atomic transactional storage engine using SQLite WAL mode and deterministic locking."""
+"""Atomic transactional storage engine using SQLite WAL mode, JSONL audit journaling, and idempotency guarantees."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from distributed_state_mcp.models import (
     AgentCheckpoint,
+    JournalEntry,
     SessionState,
     SessionStatus,
     StepExecution,
@@ -18,10 +19,13 @@ from distributed_state_mcp.models import (
 
 
 class StateStore:
-    """Thread-safe, process-safe SQLite WAL store with session-level optimistic/pessimistic locking."""
+    """Thread-safe, process-safe SQLite WAL store with session-level locking, JSONL audit log, and idempotency keys."""
 
-    def __init__(self, db_path: str | Path = ":memory:"):
+    def __init__(self, db_path: str | Path = ":memory:", journal_path: Optional[str | Path] = None):
         self.db_path = str(db_path)
+        self.journal_path = Path(journal_path) if journal_path else None
+        if self.journal_path:
+            self.journal_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
@@ -55,6 +59,7 @@ class StateStore:
                     checkpoint_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL,
                     step_index INTEGER NOT NULL,
+                    idempotency_key TEXT UNIQUE,
                     state_payload TEXT NOT NULL,
                     status TEXT NOT NULL,
                     created_at TEXT NOT NULL,
@@ -67,6 +72,7 @@ class StateStore:
                     session_id TEXT NOT NULL,
                     step_id INTEGER NOT NULL,
                     step_name TEXT NOT NULL,
+                    idempotency_key TEXT UNIQUE,
                     status TEXT NOT NULL,
                     input_payload TEXT NOT NULL,
                     output_payload TEXT,
@@ -76,11 +82,88 @@ class StateStore:
                     FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS committed_effects (
+                    idempotency_key TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    step_id INTEGER NOT NULL,
+                    effect_type TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    committed_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
                 CREATE INDEX IF NOT EXISTS idx_checkpoints_session ON checkpoints(session_id, step_index);
                 CREATE INDEX IF NOT EXISTS idx_step_logs_session ON step_logs(session_id, step_id);
                 """
             )
+
+    def write_journal(self, entry: JournalEntry) -> None:
+        """Appends an event entry to the JSONL audit journal."""
+        if not self.journal_path:
+            return
+        with open(self.journal_path, "a", encoding="utf-8") as f:
+            f.write(entry.model_dump_json() + "\n")
+
+    def read_journal(self, session_id: Optional[str] = None) -> List[JournalEntry]:
+        """Reads and parses journal entries, optionally filtered by session_id."""
+        if not self.journal_path or not self.journal_path.exists():
+            return []
+        entries: List[JournalEntry] = []
+        with open(self.journal_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e = JournalEntry.model_validate_json(line)
+                    if session_id is None or e.session_id == session_id:
+                        entries.append(e)
+                except Exception:
+                    pass
+        return entries
+
+    def is_effect_committed(self, idempotency_key: str) -> bool:
+        """Checks if a side effect has already been executed/committed to prevent duplicates."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM committed_effects WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            return row is not None
+
+    def record_committed_effect(
+        self,
+        idempotency_key: str,
+        session_id: str,
+        step_id: int,
+        effect_type: str,
+        payload: Dict[str, Any],
+    ) -> bool:
+        """Records a committed side effect atomically. Returns True if new, False if duplicate."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._get_connection() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO committed_effects (idempotency_key, session_id, step_id, effect_type, payload, committed_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (idempotency_key, session_id, step_id, effect_type, json.dumps(payload), now),
+                )
+                self.write_journal(
+                    JournalEntry(
+                        entry_id=f"eff_{idempotency_key}_{int(time.time()*1000)}",
+                        session_id=session_id,
+                        step_id=step_id,
+                        event_type="SIDE_EFFECT_COMMITTED",
+                        idempotency_key=idempotency_key,
+                        payload=payload,
+                        timestamp=now,
+                    )
+                )
+                return True
+            except sqlite3.IntegrityError:
+                return False
 
     def create_session(
         self,
@@ -105,15 +188,27 @@ class StateStore:
                 """,
                 (session_id, SessionStatus.IDLE.value, total_steps, state_json, now, now),
             )
-            # Create baseline checkpoint at step 0
+            # Baseline checkpoint 0
+            base_chk_id = f"{session_id}_chk_0"
             conn.execute(
                 """
-                INSERT INTO checkpoints (checkpoint_id, session_id, step_index, state_payload, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO checkpoints (checkpoint_id, session_id, step_index, idempotency_key, state_payload, status, created_at)
+                VALUES (?, ?, 0, ?, ?, ?, ?)
+                ON CONFLICT(checkpoint_id) DO NOTHING
                 """,
-                (f"{session_id}_chk_0", session_id, 0, state_json, SessionStatus.CHECKPOINTED.value, now),
+                (base_chk_id, session_id, f"idem_{base_chk_id}", state_json, SessionStatus.CHECKPOINTED.value, now),
             )
 
+        self.write_journal(
+            JournalEntry(
+                entry_id=f"sess_init_{session_id}",
+                session_id=session_id,
+                step_id=0,
+                event_type="SESSION_CREATED",
+                payload={"total_steps": total_steps, "initial_state": state_tree},
+                timestamp=now,
+            )
+        )
         return self.get_session(session_id)  # type: ignore
 
     def acquire_lock(self, session_id: str, worker_id: str, lease_seconds: float = 15.0) -> bool:
@@ -160,20 +255,38 @@ class StateStore:
         step_index: int,
         state_payload: Dict[str, Any],
         worker_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> AgentCheckpoint:
         """Saves an atomic state checkpoint and advances the session step counter."""
         now = datetime.now(timezone.utc).isoformat()
+        key = idempotency_key or f"{session_id}_step_{step_index}"
         checkpoint_id = f"{session_id}_chk_{step_index}_{int(time.time()*1000)}"
         payload_json = json.dumps(state_payload)
 
         with self._get_connection() as conn:
+            # Check if this idempotency key was already saved
+            existing = conn.execute(
+                "SELECT * FROM checkpoints WHERE idempotency_key = ?", (key,)
+            ).fetchone()
+            if existing:
+                return AgentCheckpoint(
+                    session_id=existing["session_id"],
+                    checkpoint_id=existing["checkpoint_id"],
+                    step_index=existing["step_index"],
+                    idempotency_key=existing["idempotency_key"],
+                    state_payload=json.loads(existing["state_payload"]),
+                    status=SessionStatus(existing["status"]),
+                    created_at=existing["created_at"],
+                    worker_id=existing["worker_id"],
+                )
+
             # Insert checkpoint
             conn.execute(
                 """
-                INSERT INTO checkpoints (checkpoint_id, session_id, step_index, state_payload, status, created_at, worker_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO checkpoints (checkpoint_id, session_id, step_index, idempotency_key, state_payload, status, created_at, worker_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (checkpoint_id, session_id, step_index, payload_json, SessionStatus.CHECKPOINTED.value, now, worker_id),
+                (checkpoint_id, session_id, step_index, key, payload_json, SessionStatus.CHECKPOINTED.value, now, worker_id),
             )
             # Update session state tree
             conn.execute(
@@ -188,10 +301,23 @@ class StateStore:
                 (step_index, payload_json, SessionStatus.CHECKPOINTED.value, now, session_id),
             )
 
+        self.write_journal(
+            JournalEntry(
+                entry_id=checkpoint_id,
+                session_id=session_id,
+                step_id=step_index,
+                event_type="CHECKPOINT_SAVED",
+                idempotency_key=key,
+                payload=state_payload,
+                timestamp=now,
+            )
+        )
+
         return AgentCheckpoint(
             session_id=session_id,
             checkpoint_id=checkpoint_id,
             step_index=step_index,
+            idempotency_key=key,
             state_payload=state_payload,
             status=SessionStatus.CHECKPOINTED,
             created_at=now,
@@ -206,13 +332,19 @@ class StateStore:
         with self._get_connection() as conn:
             conn.execute(
                 """
-                INSERT INTO step_logs (session_id, step_id, step_name, status, input_payload, output_payload, started_at, completed_at, error_message)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO step_logs (session_id, step_id, step_name, idempotency_key, status, input_payload, output_payload, started_at, completed_at, error_message)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(idempotency_key) DO UPDATE SET
+                    status=excluded.status,
+                    output_payload=excluded.output_payload,
+                    completed_at=excluded.completed_at,
+                    error_message=excluded.error_message
                 """,
                 (
                     session_id,
                     step.step_id,
                     step.step_name,
+                    step.idempotency_key or f"{session_id}_log_{step.step_id}",
                     step.status,
                     json.dumps(step.input_payload),
                     json.dumps(step.output_payload) if step.output_payload else None,
@@ -239,6 +371,7 @@ class StateStore:
                     step_id=r["step_id"],
                     step_name=r["step_name"],
                     status=r["status"],
+                    idempotency_key=r["idempotency_key"],
                     input_payload=json.loads(r["input_payload"]),
                     output_payload=json.loads(r["output_payload"]) if r["output_payload"] else None,
                     started_at=r["started_at"],
@@ -280,14 +413,46 @@ class StateStore:
                 session_id=row["session_id"],
                 checkpoint_id=row["checkpoint_id"],
                 step_index=row["step_index"],
+                idempotency_key=row["idempotency_key"],
                 state_payload=json.loads(row["state_payload"]),
                 status=SessionStatus(row["status"]),
                 created_at=row["created_at"],
                 worker_id=row["worker_id"],
             )
 
+    def reconcile_state(self, session_id: str) -> Dict[str, Any]:
+        """Reconciles the state tree by replaying valid committed checkpoints and effects."""
+        with self._get_connection() as conn:
+            chk_rows = conn.execute(
+                """
+                SELECT step_index, state_payload FROM checkpoints
+                WHERE session_id = ?
+                ORDER BY step_index ASC
+                """,
+                (session_id,),
+            ).fetchall()
+
+            eff_rows = conn.execute(
+                """
+                SELECT idempotency_key, effect_type, payload FROM committed_effects
+                WHERE session_id = ?
+                ORDER BY committed_at ASC
+                """,
+                (session_id,),
+            ).fetchall()
+
+        latest_tree = {}
+        for r in chk_rows:
+            latest_tree.update(json.loads(r["state_payload"]))
+
+        return {
+            "session_id": session_id,
+            "checkpoints_count": len(chk_rows),
+            "committed_effects_count": len(eff_rows),
+            "reconciled_state_tree": latest_tree,
+        }
+
     def list_stale_sessions(self, timeout_seconds: float = 30.0) -> List[str]:
-        """Identifies sessions locked or running whose lease has expired or heartbeat died."""
         now_ts = time.time()
         with self._get_connection() as conn:
             rows = conn.execute(

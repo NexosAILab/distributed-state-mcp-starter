@@ -17,10 +17,22 @@ class SessionStatus(str, Enum):
     COMPLETED = "completed"
 
 
+class JournalEntry(BaseModel):
+    """Event-driven JSONL journal record with strict timezone-aware ISO 8601 UTC timestamp."""
+    entry_id: str
+    session_id: str
+    step_id: int
+    event_type: str  # STEP_START, CHECKPOINT_SAVED, SIDE_EFFECT_COMMITTED, STEP_FAILED, RECOVERY_TRIGGERED
+    idempotency_key: Optional[str] = None
+    payload: Dict[str, Any] = Field(default_factory=dict)
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
 class StepExecution(BaseModel):
     step_id: int
     step_name: str
     status: str = "completed"  # pending, running, completed, failed
+    idempotency_key: Optional[str] = None
     input_payload: Dict[str, Any] = Field(default_factory=dict)
     output_payload: Optional[Dict[str, Any]] = None
     started_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -32,6 +44,7 @@ class AgentCheckpoint(BaseModel):
     session_id: str
     checkpoint_id: str
     step_index: int
+    idempotency_key: Optional[str] = None
     state_payload: Dict[str, Any] = Field(default_factory=dict)
     status: SessionStatus = SessionStatus.CHECKPOINTED
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
