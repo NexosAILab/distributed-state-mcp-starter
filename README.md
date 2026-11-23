@@ -2,7 +2,7 @@
 
 ![Distributed State Persistence Social Preview](social_preview_1280x640.png)
 
-[![Python 3.12+](https://img.shields.io/badge/Python-3.12+-blue.svg?logo=python&logoColor=white)](https://python.org)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg?logo=python&logoColor=white)](https://python.org)
 [![MCP Standard](https://img.shields.io/badge/MCP-Standardized-00E5FF.svg)](https://modelcontextprotocol.io)
 [![SQLite WAL](https://img.shields.io/badge/Storage-SQLite%20WAL-003B57.svg?logo=sqlite&logoColor=white)](https://sqlite.org/wal.html)
 [![Kill Matrix 5/5](https://img.shields.io/badge/Kill%20Matrix-5%2F5%20PASS-10B981.svg)](benchmarks/RESULTS.md)
@@ -84,7 +84,7 @@ We subjected the engine to a simulated sudden `SIGKILL` (`kill -9`) stress matri
 - **Total Re-executed Steps Eliminated:** **15 steps saved (100% compute preservation)**
 - **Side-Effect Duplication:** **0 duplicate API calls (Zero idempotency violations)**
 - **Average Resume Latency:** **11.87 ms**
-- **Data Integrity Score:** **10/10 PASS**
+- **Data Integrity Score:** **5/5 PASS (100% deterministic recovery)**
 
 *Full reproducible test harness available in [`benchmarks/run_kill_matrix.py`](benchmarks/run_kill_matrix.py).*
 
@@ -93,6 +93,8 @@ We subjected the engine to a simulated sudden `SIGKILL` (`kill -9`) stress matri
 ## 🚀 Quickstart
 
 ### 1. Installation
+
+Requiere Python 3.11 o superior. Probado en Python 3.14.10 (suite de 9 tests y benchmark Kill Matrix 5/5); las versiones 3.11 a 3.13 no se han probado.
 
 ```bash
 git clone https://github.com/NexosAILab/distributed-state-mcp-starter.git
