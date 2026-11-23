@@ -9,7 +9,7 @@ description = "Production-grade Distributed State Persistence and Self-Healing A
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [
-    { name = "Nexos AI Lab", email = "engineering@nexosailab.com" }
+    { name = "Nexos AI Lab", email = "nexosailab@gmail.com" }
 ]
 license = { text = "MIT" }
 dependencies = [

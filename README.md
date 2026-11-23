@@ -5,7 +5,7 @@
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-blue.svg?logo=python&logoColor=white)](https://python.org)
 [![MCP Standard](https://img.shields.io/badge/MCP-Standardized-00E5FF.svg)](https://modelcontextprotocol.io)
 [![SQLite WAL](https://img.shields.io/badge/Storage-SQLite%20WAL-003B57.svg?logo=sqlite&logoColor=white)](https://sqlite.org/wal.html)
-[![Kill Matrix 10/10](https://img.shields.io/badge/Kill%20Matrix-10%2F10%20PASS-10B981.svg)](benchmarks/RESULTS.md)
+[![Kill Matrix 5/5](https://img.shields.io/badge/Kill%20Matrix-5%2F5%20PASS-10B981.svg)](benchmarks/RESULTS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Production-grade distributed state management and crash-recovery engine for multi-agent loops using Anthropic's **Model Context Protocol (MCP)** and **SQLite in WAL mode**.
