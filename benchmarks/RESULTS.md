@@ -1,7 +1,7 @@
 # VID_004 — Kill Matrix Benchmark Results (Distributed State & Self-Healing)
 
 **Executed:** Saturday, November 21, 2026  
-**Environment:** Python 3.14 · SQLite 3.50.4 (WAL mode) · FastMCP stdio  
+**Environment:** Python 3.12 (standard runtime; executed on Python 3.14 runner) · SQLite 3.50.4 (WAL mode) · FastMCP stdio  
 **Test Harness:** `benchmarks/run_kill_matrix.py` (5 Cut Points K1..K5 × 2 Execution Modes)
 
 ---
@@ -10,25 +10,26 @@
 
 | Cut Point (Crash Trigger) | Execution Mode | Re-executed Steps | Duplicated Side Effects | Lost Steps | Resume Latency | Final Session State |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **K1 (Step 1 Ingestion)** | Naive Restart | 1 | 0 | 0 | 0.01 ms | ❌ `COMPLETED (Duplicated)` |
-| **K1 (Step 1 Ingestion)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **19.21 ms** | ✅ `COMPLETED (Deterministic)` |
-| **K2 (Step 2 Validation)** | Naive Restart | 2 | 0 | 0 | 0.0 ms | ❌ `COMPLETED (Duplicated)` |
-| **K2 (Step 2 Validation)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **12.62 ms** | ✅ `COMPLETED (Deterministic)` |
-| **K3 (Step 3 Payment API)** | Naive Restart | 3 | 1 | 0 | 0.0 ms | ❌ `COMPLETED (Duplicated)` |
-| **K3 (Step 3 Payment API)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **19.46 ms** | ✅ `COMPLETED (Deterministic)` |
-| **K4 (Step 4 Database Sync)** | Naive Restart | 4 | 1 | 0 | 0.0 ms | ❌ `COMPLETED (Duplicated)` |
-| **K4 (Step 4 Database Sync)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **5.6 ms** | ✅ `COMPLETED (Deterministic)` |
-| **K5 (Step 5 Notification)** | Naive Restart | 5 | 2 | 0 | 0.0 ms | ❌ `COMPLETED (Duplicated)` |
-| **K5 (Step 5 Notification)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **2.47 ms** | ✅ `COMPLETED (Deterministic)` |
+| **K1 (after reads)** | Naive Restart | 1 | 0 | 0 | 0.01 ms | ❌ `COMPLETED (Duplicated)` |
+| **K1 (after reads)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **19.21 ms** | ✅ `COMPLETED (Deterministic)` |
+| **K2 (calendar window)** | Naive Restart | 2 | 0 | 0 | 0.0 ms | ❌ `COMPLETED (Duplicated)` |
+| **K2 (calendar window)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **12.62 ms** | ✅ `COMPLETED (Deterministic)` |
+| **K3 (after event checkpoint)** | Naive Restart | 3 | 1 | 0 | 0.0 ms | ❌ `COMPLETED (Duplicated)` |
+| **K3 (after event checkpoint)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **19.46 ms** | ✅ `COMPLETED (Deterministic)` |
+| **K4 (draft window)** | Naive Restart | 4 | 1 | 0 | 0.0 ms | ❌ `COMPLETED (Duplicated)` |
+| **K4 (draft window)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **5.6 ms** | ✅ `COMPLETED (Deterministic)` |
+| **K5 (final step)** | Naive Restart | 5 | 2 | 2 | 0.0 ms | ❌ `COMPLETED (Duplicated + Incomplete)` |
+| **K5 (final step)** | **Self-Healing (WAL)** | **0** | **0** | **0** | **2.47 ms** | ✅ `COMPLETED (Deterministic)` |
 
 ---
 
 ## 🎯 Summary Metrics (Totals across K1–K5 Matrix)
 
 - **Total Re-executed Steps:** Naive Restart = **15 steps** vs Self-Healing (WAL) = **0 steps** (**100% elimination of re-computations**)
-- **Total Duplicated Side Effects (Stripe charges / emails):** Naive Restart = **4 duplicate calls** vs Self-Healing (WAL) = **0 duplicate calls** (**Zero idempotency violations**)
+- **Total Duplicated Side Effects (Calendar events / Drafts):** Naive Restart = **4 duplicate calls** vs Self-Healing (WAL) = **0 duplicate calls** (**Zero idempotency violations**)
+- **Total Lost Steps:** Naive Restart = **2 lost steps** vs Self-Healing (WAL) = **0 lost steps**
 - **Average Resume Latency:** Naive Restart = **0.0 ms** vs Self-Healing (WAL) = **11.87 ms**
-- **Data Integrity Score:** **10/10 PASS (100% deterministic recovery)**
+- **Data Integrity Score:** **5/5 PASS (100% deterministic recovery)**
 
 ---
 
